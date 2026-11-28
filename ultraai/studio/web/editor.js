@@ -1,5 +1,5 @@
 // The song editor: playback, piano roll editing, line text, tap mode, issues, autosave.
-import { api, fmtTime, h, lyricsLabel, toast } from "./api.js";
+import { api, fmtTime, h, hideToast, lyricsLabel, toast } from "./api.js";
 import {
   MIN_NOTE, applyLineText, curveOffset, curvePitch, flatten, isCont, lineEnd, lineStart, lineText,
   lineToEditText, normalize, lineAt, copyLineNotes, edgeDrag, pasteLineText, loadPrefs, savePrefs,
@@ -34,6 +34,39 @@ const SHORTCUTS = [
   ["{escape}", "Clear selection / leave tap mode"], ["{help}", "Open this shortcuts & settings dialog (⚙)"],
 ];
 
+/** Key cell of a help row: "{actionId}" placeholders filled with the current binding. */
+export const helpKeys = keys => keys.replace(/\{(\w+)\}/g, (_, a) => keyLabel(keyFor(a)));
+
+/** The help rows listed below the remappable keys: interactions that are not just a
+ *  bound key — rows whose key cell says something beyond "{actionId}" placeholders,
+ *  e.g. "Click" or "Ctrl+wheel, {zoomIn} / {zoomOut}" (which stays documented and
+ *  shows the current zoom keys).  Rows that only name bound actions are covered by
+ *  the remappable action rows above them. */
+export const staticHelpRows = () => SHORTCUTS.filter(([k]) => k.replace(/\{\w+\}/g, "").trim());
+
+/** Validator problems of the saved txt (GET /doc, refreshed by PUT /doc) -> jump-to
+ *  issues at the top of the Issues tab.  The server sends beats; the doc works in
+ *  seconds, so convert with the song's own BPM/GAP (same as beat_to_seconds) for
+ *  jump-to and fmtTime.  dismissedKeys (persisted server-side via the dismiss
+ *  endpoint) keeps warnings the user marked "✓ OK" dismissed across saves and
+ *  reloads, exactly like the live lyrics/pitch issues. */
+export function validateIssuesOf(list, doc, dismissedKeys = new Set()) {
+  const spb = 60 / (4 * (doc.bpm || 300)), gapS = (doc.gap_ms || 0) / 1000;
+  return (list || []).map(p => {
+    const v = doc.voices.find(x => x.voice === (p.voice ?? 1)) ?? doc.voices[0];
+    const ln = p.line != null && v ? v.lines[p.line] : null;
+    const start = p.beat != null ? gapS + p.beat * spb : (ln ? lineStart(ln) : 0);
+    const end = p.beat != null ? start + spb : (ln ? Math.max(lineEnd(ln), start + 1) : start + 1);
+    const key = `validate-${p.code}-${p.voice ?? 0}-${p.line ?? -1}-${p.beat ?? -1}`;
+    return {
+      key,
+      kind: "validate", code: p.code, level: p.level, risk: p.level === "error" ? 1 : 0.7,
+      text: p.message, start, end, line: p.line ?? null, voice: p.voice ?? null,
+      dismissed: dismissedKeys.has(key), dismissible: false,
+    };
+  });
+}
+
 export async function openEditor(root, id, crumbs) {
   let data;
   try {
@@ -52,24 +85,10 @@ export async function openEditor(root, id, crumbs) {
   // Issues are listed in song order (by start time), so you can work through them top to bottom;
   // risk is only a tiebreaker for issues at the same timestamp.
   const byTime = (a, b) => a.start - b.start || b.risk - a.risk;
-  // Validator problems of the saved txt (GET /doc, refreshed by PUT /doc) become jump-to
-  // issues at the top of the Issues tab.  The server sends beats; the doc works in seconds,
-  // so convert with the song's own BPM/GAP (same as beat_to_seconds) for jump-to and fmtTime.
-  const spb = 60 / (4 * (doc.bpm || 300)), gapS = (doc.gap_ms || 0) / 1000;
-  const beatSec = b => gapS + b * spb;
-  const validateIssuesOf = (list) => (list || []).map(p => {
-    const v = doc.voices.find(x => x.voice === (p.voice ?? 1)) ?? doc.voices[0];
-    const ln = p.line != null && v ? v.lines[p.line] : null;
-    const start = p.beat != null ? beatSec(p.beat) : (ln ? lineStart(ln) : 0);
-    const end = p.beat != null ? start + spb : (ln ? Math.max(lineEnd(ln), start + 1) : start + 1);
-    return {
-      key: `validate-${p.code}-${p.voice ?? 0}-${p.line ?? -1}-${p.beat ?? -1}`,
-      kind: "validate", code: p.code, level: p.level, risk: p.level === "error" ? 1 : 0.7,
-      text: p.message, start, end, line: p.line ?? null, voice: p.voice ?? null,
-      dismissed: false, dismissible: false,
-    };
-  });
-  let validateIssues = validateIssuesOf(data.problem_details);
+  // Keys of issues the user marked "✓ OK" (persisted by the dismiss endpoint, sent
+  // back by GET /doc): validator warnings stay dismissed across saves and reloads.
+  const dismissedKeys = new Set(data.dismissed || []);
+  let validateIssues = validateIssuesOf(data.problem_details, doc, dismissedKeys);
   const serverIssues = data.issues.map(i => ({ ...i }));
   const ed = {
     voice: 0, lines: doc.voices[0].lines, selection: new Set(), editor: editorData,
@@ -80,7 +99,6 @@ export async function openEditor(root, id, crumbs) {
   };
   const undo = [], redo = [];
   const lyricText = data.lyrics_info?.text || null;
-  const dismissedKeys = new Set(data.dismissed || []);
   function refreshLyricIssues() {  // live checks: lyrics vs song, notes vs voice
     const cur = ed.currentIssue?.key;
     const live = [...(lyricText ? lyricIssues(ed.lines, lyricText) : []), ...pitchIssues(ed.lines, ed.editor, ed.curveOffset)];
@@ -90,7 +108,7 @@ export async function openEditor(root, id, crumbs) {
     ed.missingMarks = li.filter(i => i.kind === "lyrics_missing" && !i.dismissed);
     ed.currentIssue = cur ? ed.issues.find(i => i.key === cur) ?? null : null;
   }
-  let dirty = false, saving = false, saveTimer = null, saveState = "saved";
+  let dirty = false, saving = false, saveTimer = null, saveState = "saved", tornDown = false;
 
   // ---------------------------------------------------------------- audio
   const mix = new Audio(data.audio ?? "");
@@ -534,9 +552,18 @@ export async function openEditor(root, id, crumbs) {
   }
 
   // ---------------------------------------------------------------- line text dialog
+  // Enter in the input applies the edit: the form's first submit button is "Cancel",
+  // so the browser's implicit submission would silently discard the change instead.
+  const lineDlg = document.getElementById("line-dialog"), lineInput = lineDlg.querySelector("input");
+  const onLineEnter = e => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    lineDlg.close("save");
+  };
+  lineInput.addEventListener("keydown", onLineEnter);
   function editLine(li = currentLineIndex()) {
     const line = ed.lines[li]; if (!line) return;
-    const dlg = document.getElementById("line-dialog"), input = dlg.querySelector("input");
+    const dlg = lineDlg, input = lineInput;
     document.getElementById("line-title").textContent = `Edit line ${li + 1}`;
     input.value = lineToEditText(line);
     dlg.returnValue = "";
@@ -669,25 +696,26 @@ export async function openEditor(root, id, crumbs) {
       const r = await api(`/api/songs/${id}/doc`, { method: "PUT", json: { doc, note: "edit", base_version: baseVersion, golden: ed.golden } });
       baseVersion = r.doc_version ?? baseVersion + 1;
       if (r.problem_details) {  // refresh the validator issues in the Issues tab
-        validateIssues = validateIssuesOf(r.problem_details);
+        validateIssues = validateIssuesOf(r.problem_details, doc, dismissedKeys);
         refreshLyricIssues(); renderIssues();
       }
       setSave(dirty ? "unsaved" : "saved", (r.problems || []).join("\n"));
-      if (r.problem_details?.length) {
-        const n = r.problem_details.length;
-        const first = validateIssues[0];
-        toast(`Saved with ${n} warning${n === 1 ? "" : "s"} — first: ${first ? fmtTime(first.start) + " · " : ""}${r.problem_details[0].message}`, {
+      const openValidate = validateIssues.filter(i => !i.dismissed);
+      if (openValidate.length && !tornDown) {  // warnings marked OK do not nag again
+        const first = openValidate[0];
+        toast(`Saved with ${openValidate.length} warning${openValidate.length === 1 ? "" : "s"} — first: ${fmtTime(first.start)} · ${first.text}`, {
           ms: 0,  // persistent until dismissed
           action: {
             label: "Show",
             fn: () => {
               showTab("issues");
-              const first = validateIssues[0] ?? ed.issues.find(i => i.kind === "validate");
-              if (first) {
-                gotoIssue(first);
-                // flash the issue on the timeline and in the list, so it is unmistakable
-                ed.flash = { key: first.key, start: first.start, end: first.end, until: performance.now() + 2500 };
-                render();
+              const target = validateIssues.find(i => !i.dismissed) ?? ed.issues.find(i => i.kind === "validate" && !i.dismissed);
+              if (target) {
+                // flash the issue on the timeline and in the list, so it is unmistakable.
+                // ed.flash must be set *before* gotoIssue: gotoIssue re-renders the issue
+                // list, which flashes and centers the row of the flashed issue.
+                ed.flash = { key: target.key, start: target.start, end: target.end, until: performance.now() + 2500 };
+                gotoIssue(target);
               }
             },
           },
@@ -783,10 +811,12 @@ export async function openEditor(root, id, crumbs) {
     };
     const openRows = rows.filter(i => !i.dismissed).map(issueRow);
     const doneRows = rows.filter(i => i.dismissed).map(issueRow);
+    // keep the "Marked OK" section as it was (expanded/collapsed) across re-renders
+    const markedOkOpen = issueList.querySelector("details.marked-ok")?.open ?? false;
     issueList.replaceChildren(...(rows.length ? [
       ...(openRows.length ? openRows : [h("div", { class: "empty" }, "No open issues.")]),
       // dismissed issues are display-only (the dismiss endpoint only sets), collapsed by default
-      ...(doneRows.length ? [h("details", { class: "marked-ok" },
+      ...(doneRows.length ? [h("details", { class: "marked-ok", open: markedOkOpen },
         h("summary", {}, `Marked OK (${doneRows.length})`), ...doneRows)] : []),
     ] : [h("div", { class: "empty" }, "No issues found. Play it through once to be sure.")]));
     // flash the current issue row (save-warning "Show") and bring it into view
@@ -1025,9 +1055,10 @@ export async function openEditor(root, id, crumbs) {
         title: "Click, then press the key to bind (Esc cancels, Backspace/Delete restores the default)",
         onclick: () => startCapture(a.id),
       }, h("span", { class: "keyrow-label" }, SHORTCUT_DESC[a.id] ?? a.label), h("kbd", { class: "keyrow-key" }, keyLabel(keyFor(a.id))))),
-      // mouse interactions etc., as plain rows (the dialog doubles as help)
-      ...SHORTCUTS.filter(([k]) => !k.includes("{")).map(([k, d]) =>
-        h("div", { class: "keyrow static" }, h("kbd", { class: "keyrow-key" }, k), h("span", { class: "keyrow-label" }, d))),
+      // mouse interactions etc., as plain rows (the dialog doubles as help); rows with
+      // static key text, their "{action}" placeholders filled with the current binding
+      ...staticHelpRows().map(([k, d]) =>
+        h("div", { class: "keyrow static" }, h("kbd", { class: "keyrow-key" }, helpKeys(k)), h("span", { class: "keyrow-label" }, d))),
     );
   }
   function stopCapture() {
@@ -1129,6 +1160,8 @@ export async function openEditor(root, id, crumbs) {
   frame();
 
   return () => {
+    tornDown = true;  // a save finishing now must not show the warning toast ("Show" would poke a torn-down editor)
+    hideToast();      // clear a persistent save-warning toast from this editor
     cancelAnimationFrame(raf);
     ro.disconnect();
     themeMq.removeEventListener("change", onTheme);
@@ -1138,6 +1171,7 @@ export async function openEditor(root, id, crumbs) {
     stopCapture();
     keysDlg.removeEventListener("close", onKeysClose);
     keysReset.removeEventListener("click", onKeysReset);
+    lineInput.removeEventListener("keydown", onLineEnter);
     for (const a of [mix, voc]) if (a) { a.pause(); a.src = ""; }
     if (dirty) save();
   };

@@ -39,6 +39,10 @@ function hideToast() {
   el.classList.remove("has-action");
 }
 
+/** Hide the current toast (e.g. a persistent ms: 0 toast whose action must not
+ *  outlive the view that created it). */
+export { hideToast };
+
 /** toast(msg, msNumber) as before, or toast(msg, { ms, action: { label, fn } }).
  *  ms 0 (or Infinity) keeps the toast until it is clicked; an action button is
  *  appended and clicking it hides the toast and runs fn. */

@@ -153,11 +153,13 @@ export function deriveGolden(saved, lines) {
   return g;
 }
 
-/** The visible label next to the toolbar select: "★ Hard jumps · 4 %" or "★ custom". */
+/** The visible label next to the toolbar select: "★ Hard jumps · 4 %", "★ custom",
+ *  or "★ None" (the share is meaningless when no notes are golden). */
 export function goldenLabel(g) {
   const s = normalizeGolden(g);
   if (s.preset === "custom") return "★ custom";
   if (!s.preset) return "★ –";
   const label = PRESETS.find(p => p[0] === s.preset)?.[1] ?? s.preset;
+  if (s.preset === "none") return `★ ${label}`;
   return `★ ${label} · ${(s.share * 100).toFixed(0)}%`;
 }

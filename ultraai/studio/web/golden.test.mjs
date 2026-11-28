@@ -90,3 +90,7 @@ test("goldenLabel formats: custom, preset with share, empty", () => {
   assert.equal(goldenLabel({ preset: "hard", share: 0.04 }), "★ Hard jumps · 4%");
   assert.equal(goldenLabel({ preset: "", share: 0.04 }), "★ –");
 });
+
+test("goldenLabel hides the meaningless share when the preset is none", () => {
+  assert.equal(goldenLabel({ preset: "none", share: 0.04 }), "★ None");
+});
