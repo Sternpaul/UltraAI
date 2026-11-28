@@ -152,36 +152,54 @@ def local_log_source(job: Path) -> Callable[[int], tuple[bytes, int]]:
     return source
 
 
-def ssh_log_source(run: Callable[..., str], remote_files: list[str]) -> Callable[[int], tuple[bytes, int]]:
+def ssh_log_source(run: Callable[..., str], remote_files: list[str],
+                   sid: str = "") -> Callable[[int], tuple[bytes, int]]:
     """Tail remote job log files over ssh: per tick and file one ``tail -c +<offset>`` run.
 
     ``run`` is SshTransport.run (the module-level _run with shlex-quoted ssh args).  Each call
-    prints the remote file size on the first line, then the new bytes.  The per-file offsets
-    commit only after every file of a tick was read: a mid-tick ssh error discards the tick,
+    prints the remote file size on the first line, then the new bytes.  The tail ends in
+    ``|| true``: a missing or unreadable remote file (e.g. ``jobs/<id>/log.txt``, which the
+    systemd-run start never creates) then reports size 0 and no bytes instead of failing the
+    whole ssh command, so one bad file never discards the tick or blocks the other files'
+    bytes.  A real ssh-level failure (connection trouble) still raises: the per-file offsets
+    commit only after every file of a tick was read, so a mid-tick error discards the tick
     and the next one re-reads from the last committed offsets — bytes are never lost or
-    duplicated (a file's bytes are only consistent with its own offset).
+    duplicated (a file's bytes are only consistent with its own offset).  Such failures also
+    log a throttled warning (first failure, then at most every ~30 ticks) so the studio log
+    shows why live logging is stuck instead of only TRACE.
     """
     offs = {f: 0 for f in remote_files}
+    ticks = 0
+    warned_at = -30  # tick of the last warning: the first failure warns, then every ~30 ticks
 
     def source(_offset: int) -> tuple[bytes, int]:
+        nonlocal ticks, warned_at
+        ticks += 1
         chunk = bytearray()
         pending: dict[str, int] = {}  # this tick's per-file offsets; committed only if every file reads
-        for f in remote_files:
-            q = shlex.quote(f)
-            out = run(f"sz=$(wc -c < {q} 2>/dev/null || echo 0); printf '%s\\n' \"$sz\"; "
-                      f"tail -c +{offs[f] + 1} {q} 2>/dev/null")
-            head, _, body = out.partition("\n")
-            try:
-                size = int(head.strip() or 0)
-            except ValueError:
-                size = offs[f]
-            start = pending.get(f, offs[f])
-            if size < start:  # truncated remotely: start over
-                start = 0
-                pending[f] = 0
-            if size > start:
-                chunk += body.encode("utf-8", "replace")
-                pending[f] = size
+        try:
+            for f in remote_files:
+                q = shlex.quote(f)
+                out = run(f"sz=$(wc -c < {q} 2>/dev/null || echo 0); printf '%s\\n' \"$sz\"; "
+                          f"tail -c +{offs[f] + 1} {q} 2>/dev/null || true")
+                head, _, body = out.partition("\n")
+                try:
+                    size = int(head.strip() or 0)
+                except ValueError:
+                    size = offs[f]
+                start = pending.get(f, offs[f])
+                if size < start:  # truncated remotely: start over
+                    start = 0
+                    pending[f] = 0
+                if size > start:
+                    chunk += body.encode("utf-8", "replace")
+                    pending[f] = size
+        except Exception as exc:  # noqa: BLE001 - ssh-level failure: throttled warning, then re-raise
+            if ticks - warned_at >= 30:
+                log.warning("live log of song %s: reading the remote job log over ssh failed: %s",
+                            sid or "?", exc)
+                warned_at = ticks
+            raise
         offs.update(pending)  # commit only after all files of the tick succeeded
         return bytes(chunk), sum(offs.values())
 
@@ -452,7 +470,7 @@ class SshProcessor(Processor):
                                                   ultraai=shlex.quote(self.ultraai)))
             self.lib.update(sid, job={"remote_id": job_id, "started": time.time()})
         tailer = LiveLogTailer(self.lib, sid,
-                               ssh_log_source(self.t.run, [f"{jd}/out/worker.log", f"{jd}/log.txt"]),
+                               ssh_log_source(self.t.run, [f"{jd}/out/worker.log", f"{jd}/log.txt"], sid=sid),
                                interval=self.live_log_interval).start()
         try:
             status = self._follow(jd, stage, sid)

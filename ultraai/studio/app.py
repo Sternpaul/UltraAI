@@ -366,6 +366,23 @@ def check_golden(g: dict) -> tuple[str, float]:
     return preset, float(share)
 
 
+def pipe_reset_quiet_handler(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+    """asyncio exception handler installed on the Studio server's loop (see the lifespan).
+
+    On Windows, when an ssh child process (the job-status stream or a log tail) closes its
+    pipe, the proactor reports ``Exception in callback _ProactorBasePipeTransport
+    ._call_connection_lost(None)`` with ConnectionResetError [WinError 10054] — harmless
+    noise.  Return silently for exactly that case (TRACE at most); everything else is
+    delegated to the loop's default exception handler.
+    """
+    exc = context.get("exception")
+    handle = context.get("handle")
+    if isinstance(exc, ConnectionResetError) and handle is not None and "_call_connection_lost" in repr(handle):
+        log.log(TRACE, "ignored pipe reset of a closed ssh child pipe: %s", context.get("message", ""))
+        return
+    loop.default_exception_handler(context)
+
+
 def create_app(settings: Settings, processor_factory=None, start_queue: bool = True,
                token: str | None = None, port: int = 8766) -> FastAPI:
     lib = Library(Path(settings.library))
@@ -388,6 +405,8 @@ def create_app(settings: Settings, processor_factory=None, start_queue: bool = T
 
     @asynccontextmanager
     async def lifespan(_app):
+        # silence the harmless Windows proactor noise when an ssh child process closes its pipe
+        asyncio.get_running_loop().set_exception_handler(pipe_reset_quiet_handler)
         bus.start()
         if start_queue:
             queue.start()
