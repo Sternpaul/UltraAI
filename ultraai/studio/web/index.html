@@ -95,12 +95,14 @@
   <form method="dialog">
     <h2 id="line-title">Edit line</h2>
     <p class="muted">Spaces separate words, <kbd>|</kbd> separates syllables inside a word (one note per syllable).
-      If the number of syllables changes, the line is re-timed over the same span.</p>
+      <em>Re-align to audio</em> also re-times the line when the number of syllables changes (pitches from the
+      singer's curve); <em>Paste as-is</em> only replaces the words and keeps every note's timing, pitch and kind.</p>
     <input name="text" autocomplete="off" spellcheck="false">
     <div class="actions">
       <span class="spacer"></span>
       <button value="cancel" formnovalidate class="ghost">Cancel</button>
-      <button value="save" class="primary">Apply</button>
+      <button value="paste" formnovalidate>Paste as-is</button>
+      <button value="save" class="primary">Re-align to audio</button>
     </div>
   </form>
 </dialog>
@@ -180,21 +182,19 @@
   </form>
 </dialog>
 
-<dialog id="help-dialog" aria-labelledby="help-title">
-  <form method="dialog">
-    <h2 id="help-title">Editor shortcuts</h2>
-    <div class="help-grid" id="help-grid"></div>
-    <div class="actions"><span class="spacer"></span><button class="primary">Close</button></div>
-  </form>
-</dialog>
-
 <dialog id="keys-dialog" aria-labelledby="keys-title">
   <form method="dialog">
     <h2 id="keys-title">Editor settings</h2>
     <p class="muted">Remap the editor's keyboard shortcuts. Stored in this browser only (localStorage),
       not on the server. Click a row, then press the key you want: <kbd>Esc</kbd> cancels,
       <kbd>Backspace</kbd>/<kbd>Del</kbd> restores the default, and a key already used by another
-      action is rejected. Tap-mode letter keys are not rebindable.</p>
+      action is rejected. Tap-mode letter keys are not rebindable.
+      The list below is also the shortcut reference (mouse and double-click actions included).</p>
+    <fieldset>
+      <legend>Behaviour</legend>
+      <label class="row"><input type="checkbox" id="pref-shrink-neighbor" checked>
+        Dragging a note's edge shrinks the neighbouring note instead of stopping at it</label>
+    </fieldset>
     <div class="keys-list" id="keys-list"></div>
     <div class="actions">
       <button type="button" id="keys-reset" class="ghost">Reset all to defaults</button>

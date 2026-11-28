@@ -80,6 +80,89 @@ export function applyLineText(line, text, pitchAt) {
   return true;
 }
 
+/**
+ * Replace only the syllable texts of a line; start/end/pitch/kind of every note stay as
+ * they are.  Syllables are assigned to the non-continuation notes in order; when there
+ * are more syllables than notes, the extras are joined with a space onto the last note;
+ * when there are fewer, the remaining notes keep their text.  Returns false on empty text.
+ */
+export function pasteLineText(line, text) {
+  const syl = parseEditText(text);
+  if (!syl.length) return false;
+  const real = line.notes.filter(n => !isCont(n));
+  if (!real.length) return false;
+  const m = Math.min(syl.length, real.length);
+  for (let k = 0; k < m; k++) real[k].text = syl[k];
+  if (syl.length > real.length) {
+    real[real.length - 1].text = (real[real.length - 1].text + " " + syl.slice(real.length).join(" ")).replace(/\s+/g, " ");
+  }
+  return true;
+}
+
+/**
+ * Pure edge-drag math.  ``o`` is the dragged note's original {start, end}, ``prev``/``next``
+ * the neighbouring notes' originals (or null at the song edges), ``kind`` "start" | "end",
+ * ``dt`` the pointer movement in seconds.  With ``shrink`` on, dragging an edge past the
+ * neighbour shrinks that neighbour (it keeps at least MIN_NOTE) and the returned
+ * prevEnd/nextStart is the neighbour's new boundary; with ``shrink`` off the edge stops
+ * at the neighbour.  Always recompute from the originals, never from the last move.
+ */
+export function edgeDrag(o, prev, next, kind, dt, shrink) {
+  if (kind === "start") {
+    let start = o.start + dt, prevEnd = null;
+    if (shrink && prev && start < prev.end) {
+      start = Math.max(prev.start + MIN_NOTE, start);   // the neighbour keeps MIN_NOTE
+      prevEnd = start;
+    } else {
+      start = Math.max(prev ? prev.end : 0, start);     // stop at the neighbour
+    }
+    start = Math.min(o.end - MIN_NOTE, start);
+    if (prevEnd !== null) prevEnd = start;
+    return { start, end: o.end, prevEnd, nextStart: null };
+  }
+  let end = o.end + dt, nextStart = null;
+  if (shrink && next && end > next.start) {
+    end = Math.min(next.end - MIN_NOTE, end);           // the neighbour keeps MIN_NOTE
+    nextStart = end;
+  } else {
+    end = Math.min(next ? next.start : Infinity, end);  // stop at the neighbour
+  }
+  end = Math.max(o.start + MIN_NOTE, end);
+  if (nextStart !== null) nextStart = end;
+  return { start: o.start, end, prevEnd: null, nextStart };
+}
+
+// ---------------------------------------------------------------- editor prefs (localStorage)
+// Small per-browser prefs of the editor, stored as JSON under "ultraai.prefs.v1".
+// Storage is injectable so the module stays unit-testable under node.
+
+export const PREFS_KEY = "ultraai.prefs.v1"; // gitleaks:allow (a localStorage key name, not a secret)
+
+export const DEFAULT_PREFS = { shrinkNeighbor: true };
+
+export function normalizePrefs(p) {
+  const out = { ...DEFAULT_PREFS };
+  if (p && typeof p === "object" && !Array.isArray(p)) {
+    if (typeof p.shrinkNeighbor === "boolean") out.shrinkNeighbor = p.shrinkNeighbor;
+  }
+  return out;
+}
+
+function defaultStorage() {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
+
+export function loadPrefs(storage = defaultStorage()) {
+  let raw = null;
+  try { raw = storage?.getItem(PREFS_KEY); } catch { return { ...DEFAULT_PREFS }; }
+  if (!raw) return { ...DEFAULT_PREFS };
+  try { return normalizePrefs(JSON.parse(raw)); } catch { return { ...DEFAULT_PREFS }; }
+}
+
+export function savePrefs(prefs, storage = defaultStorage()) {
+  try { storage?.setItem(PREFS_KEY, JSON.stringify(normalizePrefs(prefs))); } catch { /* no storage */ }
+}
+
 /** Lines with the same words (case/punctuation ignored) as ``line``, except itself. */
 export function repeatsOf(lines, line) {
   const key = l => lineText(l).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();

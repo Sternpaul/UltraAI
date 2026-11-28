@@ -2,9 +2,9 @@
 import { api, fmtTime, h, lyricsLabel, toast } from "./api.js";
 import {
   MIN_NOTE, applyLineText, curveOffset, curvePitch, flatten, isCont, lineEnd, lineStart, lineText,
-  lineToEditText, normalize, lineAt, copyLineNotes,
+  lineToEditText, normalize, lineAt, copyLineNotes, edgeDrag, pasteLineText, loadPrefs, savePrefs,
 } from "./model.js";
-import { PRESETS, applyPreset, goldenLabel, nextGoldenState, normalizeGolden } from "./golden.js";
+import { PRESETS, applyPreset, deriveGolden, goldenLabel, nextGoldenState } from "./golden.js";
 import { lyricIssues } from "./lyricsdiff.js";
 import { pitchIssues } from "./pitchcheck.js";
 import { findRepeats, propagate, retimeOnto, spanOf } from "./repeats.js";
@@ -31,7 +31,7 @@ const SHORTCUTS = [
   ["{joinLine}", "Join the line with the next"], ["{loop}", "Loop selection / current issue"],
   ["{source}", "Switch mix / vocals only"], ["{speedDown} / {speedUp}", "Slower / faster"], ["{issueNext} / {issuePrev}", "Next / previous issue"],
   ["Ctrl+wheel, {zoomIn} / {zoomOut}", "Zoom"], ["Wheel", "Scroll"], ["{undo} / {redo}", "Undo / redo"], ["{save}", "Save now"],
-  ["{escape}", "Clear selection / leave tap mode"], ["{help}", "This help (remap keys in Editor settings ⚙)"],
+  ["{escape}", "Clear selection / leave tap mode"], ["{help}", "Open this shortcuts & settings dialog (⚙)"],
 ];
 
 export async function openEditor(root, id, crumbs) {
@@ -76,7 +76,7 @@ export async function openEditor(root, id, crumbs) {
     issues: [...validateIssues, ...serverIssues].sort(byTime), extraNotes: new Set(), missingMarks: [],
     currentIssue: null, loop: null, band: null, hoverBreak: null, duration: 0, curveOffset: 0,
     pitchSpan: { lo: 0, hi: 12 },
-    golden: normalizeGolden(data.golden),  // per-song golden-notes setting, saved with the doc
+    golden: deriveGolden(data.golden, doc.voices.flatMap(v => v.lines)),  // per-song golden-notes setting, saved with the doc
   };
   const undo = [], redo = [];
   const lyricText = data.lyrics_info?.text || null;
@@ -137,6 +137,7 @@ export async function openEditor(root, id, crumbs) {
   const loopBtn = btn("Loop", "", () => toggleLoop(), { "aria-pressed": "false" });
   let linkOn = false;
   try { linkOn = localStorage.getItem("ultraai.link") === "on"; } catch { /* no storage */ }
+  let prefs = loadPrefs();  // editor behaviour prefs (localStorage "ultraai.prefs.v1", e.g. shrinkNeighbor)
   const linkBtn = btn("🔗 Link repeats", "", () => setLink(!linkOn), { "aria-pressed": String(linkOn) });
   const undoBtn = btn("↶", "", () => doUndo(), { disabled: true });
   const redoBtn = btn("↷", "", () => doRedo(), { disabled: true });
@@ -178,10 +179,9 @@ export async function openEditor(root, id, crumbs) {
   const newLineBtn = btn("New line", "", () => breakLine());
   const joinBtn = btn("Join", "", () => joinLine());
   const keysBtn = btn("⚙", "", () => keysDialog());
-  const helpBtn = btn("?", "", () => help());
 
   // Every UI string that shows a key goes through keyFor, so remapped keys appear on
-  // hover and in the help dialog immediately.
+  // hover and in the settings dialog immediately.
   function updateKeyLabels() {
     setTitle(playBtn, `Play / pause (${keyHint("play")})`);
     setTitle(srcBtn, `Hear only the separated vocals (${keyHint("source")})`);
@@ -202,9 +202,8 @@ export async function openEditor(root, id, crumbs) {
     setTitle(copyBtn, `Give every repeat of this line the same pitches and golden notes (${keyHint("copyRepeats")})`);
     setTitle(newLineBtn, `Start a new line at the selected note (${keyHint("breakLine")})`);
     setTitle(joinBtn, `Join the line with the next (${keyHint("joinLine")})`);
-    setTitle(keysBtn, "Editor settings: remap the keyboard shortcuts (stored in this browser only)");
-    setTitle(helpBtn, `Shortcuts (${keyHint("help")})`);
-    hint.textContent = `Red areas: the machine is unsure. Orange curve: what is sung. Grey words: what speech recognition heard. Press ${keyHint("help")} for shortcuts.`;
+    setTitle(keysBtn, "Editor settings & shortcuts: remap the keyboard shortcuts (stored in this browser only)");
+    hint.textContent = `Red areas: the machine is unsure. Orange curve: what is sung. Grey words: what speech recognition heard. Press ${keyHint("help")} for the shortcut list (same dialog as ⚙ Editor settings).`;
   }
 
   const toolbar = h("div", { class: "toolbar" },
@@ -215,7 +214,7 @@ export async function openEditor(root, id, crumbs) {
     h("div", { class: "group" }, undoBtn, redoBtn, voiceSel),
     h("span", { class: "spacer" }),
     h("div", { class: "group" }, saveEl, btn("USDB", "The txt ready for uploading to USDB (with the YouTube and cover links)", () => usdbDialog()),
-      reviewedBtn, keysBtn, helpBtn));
+      reviewedBtn, keysBtn));
 
   const pvCanvas = h("canvas", { "aria-label": "Game preview" });
   const tlCanvas = h("canvas", { role: "application", "aria-label": "Notes timeline. Use the lines list for text." });
@@ -543,9 +542,13 @@ export async function openEditor(root, id, crumbs) {
     dlg.returnValue = "";
     dlg.showModal(); input.focus(); input.select();
     dlg.addEventListener("close", () => {
-      if (dlg.returnValue !== "save" || input.value.trim() === lineToEditText(line)) return;
+      const rv = dlg.returnValue;
+      if ((rv !== "save" && rv !== "paste") || input.value.trim() === lineToEditText(line)) return;
       remember();
-      const ok = applyLineText(line, input.value, (a, b, near) => curvePitch(ed.editor, a, b, near));
+      // "save" re-times the line (pitches from the singer's curve); "paste" only replaces
+      // the words and never touches start/end/pitch/kind of any note.
+      const ok = rv === "paste" ? pasteLineText(line, input.value)
+        : applyLineText(line, input.value, (a, b, near) => curvePitch(ed.editor, a, b, near));
       if (!ok) { undo.pop(); updateUndo(); return toast("A line needs at least one syllable"); }
       ed.selection.clear(); line.notes.forEach(n => ed.selection.add(n));
       changed();
@@ -680,7 +683,12 @@ export async function openEditor(root, id, crumbs) {
             fn: () => {
               showTab("issues");
               const first = validateIssues[0] ?? ed.issues.find(i => i.kind === "validate");
-              if (first) gotoIssue(first);
+              if (first) {
+                gotoIssue(first);
+                // flash the issue on the timeline and in the list, so it is unmistakable
+                ed.flash = { key: first.key, start: first.start, end: first.end, until: performance.now() + 2500 };
+                render();
+              }
             },
           },
         });
@@ -748,8 +756,9 @@ export async function openEditor(root, id, crumbs) {
     // validator problems of the saved file first (with their level colour), then the rest in song order
     const rows = [...ed.issues].sort((a, b) =>
       (a.kind === "validate" ? 0 : 1) - (b.kind === "validate" ? 0 : 1) || byTime(a, b));
-    issueList.replaceChildren(...(rows.length ? rows.map(is =>
-      h("div", { class: `item${is === ed.currentIssue ? " current" : ""}${is.dismissed ? " dismissed" : ""}`,
+    let currentRow = null;
+    const issueRow = is => {
+      const el = h("div", { class: `item${is === ed.currentIssue ? " current" : ""}${is.dismissed ? " dismissed" : ""}`,
         onclick: () => gotoIssue(is) },
         h("span", { class: "risk",
           style: `background:${is.kind === "validate"
@@ -767,9 +776,24 @@ export async function openEditor(root, id, crumbs) {
           onclick: e => { e.stopPropagation(); gotoIssue(is); } }, "⇥"),
         is.dismissed || is.kind !== "repeat" ? null : h("button", { type: "button", class: "small primary",
           title: "Use the notes of the other repeats here", onclick: e => { e.stopPropagation(); makeSame(is); } }, "Make same"),
-        is.dismissed || is.kind === "validate" ? null : h("button", { type: "button", class: "small ghost", title: "This is fine",
-          onclick: e => { e.stopPropagation(); dismiss(is); } }, "✓ OK")))
-      : [h("div", { class: "empty" }, "No issues found. Play it through once to be sure.")]));
+        is.dismissed ? null : h("button", { type: "button", class: "small ghost", title: "This is fine",
+          onclick: e => { e.stopPropagation(); dismiss(is); } }, "✓ OK"));
+      if (is === ed.currentIssue) currentRow = el;
+      return el;
+    };
+    const openRows = rows.filter(i => !i.dismissed).map(issueRow);
+    const doneRows = rows.filter(i => i.dismissed).map(issueRow);
+    issueList.replaceChildren(...(rows.length ? [
+      ...(openRows.length ? openRows : [h("div", { class: "empty" }, "No open issues.")]),
+      // dismissed issues are display-only (the dismiss endpoint only sets), collapsed by default
+      ...(doneRows.length ? [h("details", { class: "marked-ok" },
+        h("summary", {}, `Marked OK (${doneRows.length})`), ...doneRows)] : []),
+    ] : [h("div", { class: "empty" }, "No issues found. Play it through once to be sure.")]));
+    // flash the current issue row (save-warning "Show") and bring it into view
+    if (currentRow && ed.flash && ed.currentIssue && ed.flash.key === ed.currentIssue.key && performance.now() < ed.flash.until) {
+      if (!currentRow.classList.contains("flash")) currentRow.classList.add("flash");
+      currentRow.scrollIntoView({ block: "center" });
+    }
   }
   let lineEls = [];
   function renderLines() {
@@ -813,7 +837,13 @@ export async function openEditor(root, id, crumbs) {
         ed.selection.has(hit.n) ? ed.selection.delete(hit.n) : ed.selection.add(hit.n);
       } else if (!ed.selection.has(hit.n)) { ed.selection.clear(); ed.selection.add(hit.n); }
       const orig = new Map([...ed.selection].map(n => [n, { start: n.start, end: n.end, pitch: n.pitch }]));
-      drag = { kind: hit.kind === "note" ? "move" : hit.kind, n: hit.n, x0: x, y0: y, orig, moved: false, snap: snapshot() };
+      // for edge drags: the neighbours' originals, so every move recomputes from them
+      // (and can shrink them, see the "shrinkNeighbor" pref)
+      const flat0 = flatten(ed.lines), k0 = flat0.findIndex(f => f.n === hit.n);
+      drag = { kind: hit.kind === "note" ? "move" : hit.kind, n: hit.n, x0: x, y0: y, orig, moved: false, snap: snapshot(),
+        prevN: k0 > 0 ? flat0[k0 - 1].n : null, nextN: k0 + 1 < flat0.length ? flat0[k0 + 1].n : null,
+        prev: k0 > 0 ? { start: flat0[k0 - 1].n.start, end: flat0[k0 - 1].n.end } : null,
+        next: k0 + 1 < flat0.length ? { start: flat0[k0 + 1].n.start, end: flat0[k0 + 1].n.end } : null };
     }
     render();
   });
@@ -843,14 +873,12 @@ export async function openEditor(root, id, crumbs) {
       for (const [n, o] of drag.orig) { n.start = o.start + d; n.end = o.end + d; n.pitch = o.pitch + dp; }
     } else if (drag.kind === "start" || drag.kind === "end") {
       const n = drag.n, o = drag.orig.get(n);
-      const flat = flatten(ed.lines), k = flat.findIndex(f => f.n === n);
-      if (drag.kind === "start") {
-        const lo = k > 0 ? flat[k - 1].n.end : 0;
-        n.start = Math.min(o.end - MIN_NOTE, Math.max(lo, o.start + dt));
-      } else {
-        const hi = k + 1 < flat.length ? flat[k + 1].n.start : Infinity;
-        n.end = Math.max(o.start + MIN_NOTE, Math.min(hi, o.end + dt));
-      }
+      // pure math in model.js: with shrinkNeighbor on, the edge may push into (and shrink)
+      // the neighbour; off = stop at the neighbour. Recomputed from drag.orig every move.
+      const r = edgeDrag(o, drag.prev, drag.next, drag.kind, dt, prefs.shrinkNeighbor);
+      n.start = r.start; n.end = r.end;
+      if (r.prevEnd !== null && drag.prevN) drag.prevN.end = r.prevEnd;
+      if (r.nextStart !== null && drag.nextN) drag.nextN.start = r.nextStart;
     }
     render();
   });
@@ -928,7 +956,7 @@ export async function openEditor(root, id, crumbs) {
       case "escape": ed.selection.clear(); render(); break;
       case "issueNext": stepIssue(1); break;
       case "issuePrev": stepIssue(-1); break;
-      case "help": help(); break;
+      case "help": keysDialog(); break;  // the settings dialog doubles as the shortcut help
       case "zoomIn": tl.zoomAt(tl.x(now()), 1.25); render(); break;
       case "zoomOut": tl.zoomAt(tl.x(now()), 0.8); render(); break;
       case "speedDown": setSpeed(speed - 0.25); break;
@@ -971,24 +999,36 @@ export async function openEditor(root, id, crumbs) {
     if (!/#VIDEO:v=/.test(ta.value)) toast("No YouTube link for this song – add it from a link to include the video and cover links");
     dlg.showModal();
   }
-  function help() {
-    const fill = s => s.replace(/\{(\w+)\}/g, (_, id) => keyLabel(keyFor(id)));
-    document.getElementById("help-grid").replaceChildren(...SHORTCUTS.flatMap(([k, d]) => [h("kbd", {}, fill(k)), h("span", {}, d)]));
-    document.getElementById("help-dialog").showModal();
-  }
-
   // ---------------------------------------------------------------- editor settings (remappable keys)
-  // Per-browser prefs in localStorage ("ultraai.keybinds.v1"); the server Settings page is untouched.
+  // Per-browser keybinds in localStorage ("ultraai.keybinds.v1"); the server Settings page is
+  // untouched. The dialog doubles as the shortcut help: each key row shows the action's
+  // description (from the SHORTCUTS list above), and the non-keyboard interactions are
+  // listed as plain rows below the keys.
+  const SHORTCUT_DESC = {};  // action id -> description, from the "{actionId}" cells of SHORTCUTS
+  for (const [keys, desc] of SHORTCUTS) for (const m of keys.matchAll(/\{(\w+)\}/g)) SHORTCUT_DESC[m[1]] = desc;
   let listeningFor = null;  // action id currently waiting for a key press
   const keysDlg = document.getElementById("keys-dialog");
   const keysList = document.getElementById("keys-list");
   const keysReset = document.getElementById("keys-reset");
+  const shrinkPrefEl = document.getElementById("pref-shrink-neighbor");
+  shrinkPrefEl.checked = prefs.shrinkNeighbor;
+  shrinkPrefEl.addEventListener("change", () => {
+    prefs = { ...prefs, shrinkNeighbor: shrinkPrefEl.checked };
+    savePrefs(prefs);
+    toast(prefs.shrinkNeighbor ? "Dragging a note's edge shrinks the neighbouring note"
+      : "Dragging a note's edge stops at the neighbouring note");
+  });
   function renderKeyRows() {
-    keysList.replaceChildren(...ACTIONS.map(a => h("button", {
-      type: "button", class: "keyrow" + (listeningFor === a.id ? " listening" : ""), dataset: { action: a.id },
-      title: "Click, then press the key to bind (Esc cancels, Backspace/Delete restores the default)",
-      onclick: () => startCapture(a.id),
-    }, h("span", { class: "keyrow-label" }, a.label), h("kbd", { class: "keyrow-key" }, keyLabel(keyFor(a.id))))));
+    keysList.replaceChildren(
+      ...ACTIONS.map(a => h("button", {
+        type: "button", class: "keyrow" + (listeningFor === a.id ? " listening" : ""), dataset: { action: a.id },
+        title: "Click, then press the key to bind (Esc cancels, Backspace/Delete restores the default)",
+        onclick: () => startCapture(a.id),
+      }, h("span", { class: "keyrow-label" }, SHORTCUT_DESC[a.id] ?? a.label), h("kbd", { class: "keyrow-key" }, keyLabel(keyFor(a.id))))),
+      // mouse interactions etc., as plain rows (the dialog doubles as help)
+      ...SHORTCUTS.filter(([k]) => !k.includes("{")).map(([k, d]) =>
+        h("div", { class: "keyrow static" }, h("kbd", { class: "keyrow-key" }, k), h("span", { class: "keyrow-label" }, d))),
+    );
   }
   function stopCapture() {
     if (!listeningFor) return;
@@ -1046,11 +1086,27 @@ export async function openEditor(root, id, crumbs) {
     const t = now();
     if (ed.loop && playing() && t > ed.loop[1]) seek(ed.loop[0]);
     if (playing()) { tl.ensureVisible(t, 0.1); need = true; }
+    if (ed.flash) need = true;  // keep redrawing while the issue flash fades out
     if (!need) return;
     need = false;
     playBtn.textContent = playing() ? "❚❚" : "▶";
     timeEl.textContent = fmtTime(t);
     tl.draw(t);
+    if (ed.flash) {  // translucent red rounded rect over the flashed issue, fading out
+      const left = ed.flash.until - performance.now();
+      if (left > 0) {
+        const g = tl.ctx, x0 = tl.x(ed.flash.start), x1 = tl.x(ed.flash.end);
+        const y0 = tl.pitchTop - 4, hh = tl.pitchBottom - tl.pitchTop + 8;
+        g.save();
+        g.globalAlpha = Math.min(0.35, 0.35 * left / 2500);
+        g.fillStyle = tl.colors.bad;
+        g.beginPath();
+        if (g.roundRect) g.roundRect(x0, y0, Math.max(4, x1 - x0), hh, 6);
+        else g.rect(x0, y0, Math.max(4, x1 - x0), hh);
+        g.fill();
+        g.restore();
+      } else { ed.flash = null; need = true; }  // one clean redraw once the flash is over
+    }
     if (showPreview) drawPreview(pvCanvas, ed.lines, t);
     drawOverview(ovCanvas, ed, tl, t);
     markCurrentLine();
