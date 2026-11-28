@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { PRESETS, nextGoldenState, normalizeGolden, goldenLabel, DEFAULT_GOLDEN } from "./golden.js";
+import { PRESETS, deriveGolden, nextGoldenState, normalizeGolden, goldenLabel, DEFAULT_GOLDEN } from "./golden.js";
 
 const ids = PRESETS.map(p => p[0]);
 
@@ -55,4 +55,42 @@ test("label shows the preset and share, or custom", () => {
   assert.equal(goldenLabel({ preset: "mix", share: 0.06 }), "★ Mix · 6%");
   assert.equal(goldenLabel({ preset: "custom", share: 0.04 }), "★ custom");
   assert.equal(goldenLabel({ preset: "", share: 0.04 }), "★ –");
+});
+
+// ---- deriveGolden: what the editor shows on load -------------------------------------
+
+const starLine = [{ notes: [
+  { start: 0, end: 0.2, pitch: 0, text: "la ", kind: ":" },
+  { start: 0.2, end: 0.4, pitch: 2, text: "la ", kind: "*" },
+] }];
+const plainLine = [{ notes: [{ start: 0, end: 0.2, pitch: 0, text: "la ", kind: ":" }] }];
+
+test("deriveGolden: * notes in the txt with an empty saved preset mean custom", () => {
+  assert.deepEqual(deriveGolden({ preset: "", share: 0.04 }, starLine), { preset: "custom", share: 0.04 });
+  assert.deepEqual(deriveGolden(undefined, starLine), { preset: "custom", share: 0.04 });
+  assert.deepEqual(deriveGolden(null, starLine), { preset: "custom", share: DEFAULT_GOLDEN.share });
+});
+
+test("deriveGolden: no * notes keeps the saved preset (empty stays empty)", () => {
+  assert.deepEqual(deriveGolden({ preset: "", share: 0.04 }, plainLine), { preset: "", share: 0.04 });
+  assert.deepEqual(deriveGolden(undefined, plainLine), DEFAULT_GOLDEN);
+  // a saved preset wins even when the txt has * notes
+  assert.deepEqual(deriveGolden({ preset: "held", share: 0.06 }, starLine), { preset: "held", share: 0.06 });
+  assert.deepEqual(deriveGolden({ preset: "custom", share: 0.08 }, plainLine), { preset: "custom", share: 0.08 });
+});
+
+test("deriveGolden: a toggle action makes the preset custom and derive keeps it", () => {
+  const s = nextGoldenState({ preset: "", share: 0.04 }, { type: "toggle" });
+  assert.deepEqual(s, { preset: "custom", share: 0.04 });
+  assert.deepEqual(deriveGolden(s, plainLine), { preset: "custom", share: 0.04 });
+});
+
+test("goldenLabel formats: custom, preset with share, empty", () => {
+  assert.equal(goldenLabel({ preset: "custom", share: 0.04 }), "★ custom");
+  assert.equal(goldenLabel({ preset: "hard", share: 0.04 }), "★ Hard jumps · 4%");
+  assert.equal(goldenLabel({ preset: "", share: 0.04 }), "★ –");
+});
+
+test("goldenLabel hides the meaningless share when the preset is none", () => {
+  assert.equal(goldenLabel({ preset: "none", share: 0.04 }), "★ None");
 });

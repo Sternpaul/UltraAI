@@ -79,9 +79,7 @@ dialog textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; r
 .optgrid label.row .muted { font-size: 12px; }
 .optgrid label.row input { margin-top: 3px; }
 @media (width < 700px) { .optgrid { grid-template-columns: 1fr; } }
-.help-grid { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; max-height: 60vh; overflow: auto; }
-
-/* ---- editor settings: remappable keys ---- */
+/* ---- editor settings: remappable keys (doubles as the shortcut help) ---- */
 #keys-dialog { width: min(600px, calc(100vw - 32px)); }
 .keys-list { display: flex; flex-direction: column; max-height: 55vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); }
 .keyrow {
@@ -94,6 +92,20 @@ dialog textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; r
 .keyrow.listening { background: color-mix(in srgb, var(--accent) 16%, transparent); outline: 2px solid var(--accent); outline-offset: -2px; }
 .keyrow-label { flex: 1; min-width: 0; }
 .keyrow-key { flex: none; }
+.keyrow.static { cursor: default; justify-content: flex-start; color: var(--muted); }
+.keyrow.static .keyrow-label { flex: 1; }
+
+/* ---- issues: marked-OK section + flash of the current issue ---- */
+.marked-ok { border-top: 1px solid var(--line); }
+.marked-ok summary { cursor: pointer; padding: 7px 10px; font-size: 12.5px; color: var(--muted); list-style: none; }
+.marked-ok summary::before { content: "▸ "; }
+.marked-ok[open] summary::before { content: "▾ "; }
+.marked-ok summary:hover { color: var(--fg); }
+@keyframes issue-flash {
+  0% { background: color-mix(in srgb, var(--bad) 45%, transparent); }
+  100% { background: transparent; }
+}
+.item.flash { animation: issue-flash 2s ease-out; }
 
 #drop-overlay {
   position: fixed; inset: 0; background: rgb(47 95 224 / .18); border: 3px dashed var(--accent);
@@ -180,12 +192,12 @@ dialog .warn { color: var(--warn); font-size: 12.5px; font-weight: 600; white-sp
 /* ---- editor ---- */
 .editor { height: 100%; display: grid; grid-template-rows: auto auto 1fr auto; grid-template-columns: 1fr 320px; min-height: 0; }
 .toolbar {
-  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  grid-column: 1 / -1; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; align-items: center;
   padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .toolbar button { padding: 4px 8px; }
 .toolbar select { width: auto; max-width: 14em; }
-.toolbar .group { display: flex; gap: 4px; align-items: center; padding-right: 8px; border-right: 1px solid var(--line); }
+.toolbar .group { display: flex; flex: 0 0 auto; gap: 4px; align-items: center; padding-right: 8px; border-right: 1px solid var(--line); }
 .toolbar .group:last-child { border-right: 0; }
 .toolbar .time { font-variant-numeric: tabular-nums; min-width: 92px; text-align: center; }
 .savestate { font-size: 12px; color: var(--muted); min-width: 70px; }

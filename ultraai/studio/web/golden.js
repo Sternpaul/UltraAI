@@ -142,11 +142,24 @@ export function nextGoldenState(current, action) {
   return cur;
 }
 
-/** The visible label next to the toolbar select: "★ Hard jumps · 4 %" or "★ custom". */
+/** The golden state to show on editor load: the saved one, but a song whose txt already
+ *  has hand-marked golden notes and no saved preset yet is "custom", not "" — otherwise the
+ *  toolbar would claim "★ –" while the song visibly has golden notes. */
+export function deriveGolden(saved, lines) {
+  const g = normalizeGolden(saved);
+  if (g.preset === "" && (lines || []).some(ln => ln.notes.some(n => n.kind === "*"))) {
+    return { preset: "custom", share: g.share };
+  }
+  return g;
+}
+
+/** The visible label next to the toolbar select: "★ Hard jumps · 4 %", "★ custom",
+ *  or "★ None" (the share is meaningless when no notes are golden). */
 export function goldenLabel(g) {
   const s = normalizeGolden(g);
   if (s.preset === "custom") return "★ custom";
   if (!s.preset) return "★ –";
   const label = PRESETS.find(p => p[0] === s.preset)?.[1] ?? s.preset;
+  if (s.preset === "none") return `★ ${label}`;
   return `★ ${label} · ${(s.share * 100).toFixed(0)}%`;
 }
