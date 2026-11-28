@@ -11,6 +11,7 @@ Everything runs on a tiny fake library in tmp_path: no songs/ folder, no network
 """
 
 import json
+import logging
 import re
 import shutil
 import threading
@@ -25,6 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ultraai.studio.app import create_app  # noqa: E402
 from ultraai.studio.config import Settings  # noqa: E402
+from ultraai.studio.logs import TRACE  # noqa: E402
 from ultraai.studio.processors import LiveLogTailer, LocalProcessor, SshProcessor, local_log_source, ssh_log_source  # noqa: E402
 from ultraai.studio.store import Library  # noqa: E402
 
@@ -463,3 +465,151 @@ def test_ssh_job_log_streams_live_end_to_end(ssh_studio, tmp_path):
     final = client.get(f"/api/songs/{sid}/worker-log").text  # authoritative final copy
     assert "job started" in final and "step 3 done" in final
     assert "step" in saw_live  # served while the job was still running
+
+
+# ---------------------------------------------------------------- missing remote file (systemd-run never creates jobs/<id>/log.txt)
+class MissingFileRemote:
+    """Stands in for the remote shell: ``wc -c <`` on a missing file prints 0 (``|| echo 0``);
+    ``tail`` on a missing file exits 1, which fails the whole ssh command (RuntimeError)
+    unless the command carries ``|| true`` — which ssh_log_source now appends."""
+
+    def __init__(self, files: dict[str, bytes]):
+        self.files = {k: bytearray(v) for k, v in files.items()}
+        self.cmds: list[str] = []
+
+    def run(self, cmd: str, timeout: float = 120) -> str:
+        self.cmds.append(cmd)
+        name = re.search(r"wc -c < (\S+)", cmd).group(1)
+        off = int(re.search(r"tail -c \+(\d+)", cmd).group(1))
+        if name not in self.files:  # missing on the "server"
+            if "|| true" not in cmd:
+                raise RuntimeError(f"ssh: tail: cannot open {name!r}: No such file or directory")
+            return "0\n"  # size 0, no bytes, ssh exit 0
+        data = bytes(self.files[name])
+        return f"{len(data)}\n" + data[off - 1:].decode("utf-8", "replace")
+
+    def write(self, name: str, chunk: bytes):
+        self.files[name] += chunk
+
+
+def test_ssh_source_missing_file_does_not_raise_or_block_other_files():
+    """jobs/<id>/log.txt does not exist under systemd-run: its read must not fail the tick."""
+    files = ["jobs/abc/out/worker.log", "jobs/abc/log.txt"]
+    remote = MissingFileRemote({"jobs/abc/out/worker.log": b"line1\n"})  # log.txt missing
+    src = ssh_log_source(remote.run, files, sid="song42")
+    chunk, size = src(0)  # must not raise
+    assert chunk == b"line1\n"  # the other file's bytes still land
+    assert size == len(b"line1\n")  # the missing file contributes size 0
+    assert all(c.endswith("|| true") for c in remote.cmds)  # the tail is fault-tolerant per file
+    remote.write("jobs/abc/out/worker.log", b"line2\n")
+    chunk, size2 = src(size)
+    assert chunk == b"line2\n" and size2 == len(b"line1\nline2\n")
+    assert "tail -c +7" in remote.cmds[-2]  # worker.log keeps its own per-file offset
+
+
+def test_ssh_source_missing_file_size0_commits_and_reads_from_zero_when_it_appears():
+    files = ["jobs/abc/out/worker.log", "jobs/abc/log.txt"]
+    remote = MissingFileRemote({"jobs/abc/out/worker.log": b"w\n"})
+    src = ssh_log_source(remote.run, files)
+    chunk, size = src(0)
+    assert chunk == b"w\n" and size == 2  # the tick committed despite the size-0 missing file
+    remote.files["jobs/abc/log.txt"] = bytearray(b"boot\n")  # appears later (nohup fallback)
+    chunk, size2 = src(size)
+    assert chunk == b"boot\n" and size2 == 2 + len(b"boot\n")
+    assert "tail -c +1" in remote.cmds[-1]  # read from byte 0: nothing skipped, nothing duplicated
+
+
+def test_ssh_source_ssh_failure_still_raises_and_warns_throttled(caplog):
+    """An ssh-level failure (connection trouble) still raises so the next tick retries, and
+    logs a throttled warning naming the song id: first failure, then every ~30 ticks."""
+    remote = FakeRemote({"jobs/abc/out/worker.log": b"line1\n"})
+    src = ssh_log_source(remote.run, ["jobs/abc/out/worker.log"], sid="song42")
+    _, size = src(0)
+    with caplog.at_level(logging.WARNING, logger="ultraai.processor"):
+        remote.failures = 1
+        with pytest.raises(RuntimeError):
+            src(size)
+        warns = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warns) == 1 and "song42" in warns[0].getMessage()
+        assert "connection reset" in warns[0].getMessage()
+        caplog.clear()
+        for _ in range(29):  # the next 29 failing ticks stay quiet
+            remote.failures = 1
+            with pytest.raises(RuntimeError):
+                src(size)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        remote.failures = 1  # the 30th failing tick warns again
+        with pytest.raises(RuntimeError):
+            src(size)
+        warns = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(warns) == 1 and "song42" in warns[0].getMessage()
+    chunk, size2 = src(size)  # the retry with the kept offset still works
+    assert chunk == b"" and size2 == size
+
+
+def test_ssh_tailer_streams_despite_permanently_missing_remote_file(lib):
+    """Tailer level: with log.txt never created remotely, the worker.log bytes must still
+    stream into .studio/worker.log (before the fix every tick raised and was discarded)."""
+    sid = lib.create("Tester", "Missing Remote File Song").id
+    remote = MissingFileRemote({"jobs/abc/out/worker.log": b"start\n"})
+    tailer = LiveLogTailer(lib, sid,
+                           ssh_log_source(remote.run, ["jobs/abc/out/worker.log", "jobs/abc/log.txt"], sid=sid),
+                           interval=0.05).start()
+    dest = lib.studio_dir(sid) / "worker.log"
+    try:
+        _wait_for(lambda: "start" in dest.read_text(encoding="utf-8"), what="bytes despite missing log.txt")
+        remote.write("jobs/abc/out/worker.log", b"more\n")
+        _wait_for(lambda: "more" in dest.read_text(encoding="utf-8"), what="appended bytes")
+        assert tailer.offset == len(b"start\nmore\n")  # the missing file contributes 0
+    finally:
+        tailer.stop()
+
+
+# ---------------------------------------------------------------- asyncio pipe-reset handler (app.py)
+def test_pipe_reset_quiet_handler_swallows_only_ssh_pipe_resets(caplog):
+    from ultraai.studio.app import pipe_reset_quiet_handler
+
+    class FakeLoop:
+        def __init__(self):
+            self.forwarded = []
+
+        def default_exception_handler(self, context):
+            self.forwarded.append(context)
+
+    class PipeLostHandle:
+        def __repr__(self):
+            return "<_ProactorBasePipeTransport._call_connection_lost(None) at 0x7f>"
+
+    class OtherHandle:
+        def __repr__(self):
+            return "<TimerHandle when=...>"
+
+    loop = FakeLoop()
+    reset_ctx = {"message": "Exception in callback _ProactorBasePipeTransport._call_connection_lost(None)",
+                 "exception": ConnectionResetError(10054, "forcibly closed"), "handle": PipeLostHandle()}
+    with caplog.at_level(TRACE, logger="ultraai.studio"):
+        pipe_reset_quiet_handler(loop, reset_ctx)
+    assert loop.forwarded == []  # the pipe reset is silenced ...
+    assert any("pipe reset" in r.getMessage() for r in caplog.records)  # ... with a TRACE note
+
+    other_exc = {"message": "Exception in callback OtherHandle.run()",
+                 "exception": ValueError("boom"), "handle": OtherHandle()}
+    pipe_reset_quiet_handler(loop, other_exc)
+    assert loop.forwarded == [other_exc]  # other exceptions reach the default handler
+
+    reset_elsewhere = {"message": "...", "exception": ConnectionResetError(10054, "x"), "handle": OtherHandle()}
+    pipe_reset_quiet_handler(loop, reset_elsewhere)
+    assert loop.forwarded[-1] is reset_elsewhere  # a reset from another callback is not silenced
+
+
+def test_pipe_reset_quiet_handler_installable_on_a_running_loop():
+    import asyncio
+
+    from ultraai.studio.app import pipe_reset_quiet_handler
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(pipe_reset_quiet_handler)
+        assert loop.get_exception_handler() is pipe_reset_quiet_handler
+
+    asyncio.run(main())
