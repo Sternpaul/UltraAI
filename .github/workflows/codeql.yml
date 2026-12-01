@@ -24,8 +24,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
       # Python is interpreted (no build step); the JS is the plain ES modules in studio/web
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
