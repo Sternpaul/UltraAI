@@ -11,6 +11,7 @@ logged and never part of an error message.
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -127,7 +128,7 @@ def request(wave, model: str, key: str, endpoint: str) -> dict:
                 raise AzureError(f"Azure answered HTTP {exc.code}") from None
         except ValueError:
             raise AzureError("Azure sent an unreadable answer") from None
-        except OSError as exc:  # URLError, timeouts, resets
+        except (OSError, http.client.HTTPException) as exc:  # URLError, timeouts, resets, cut-off answers
             if attempt == RETRIES:
                 raise AzureError(f"Azure is not reachable ({type(exc).__name__})") from None
         _sleep(RETRY_WAIT_S * (attempt + 1))

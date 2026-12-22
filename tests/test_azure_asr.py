@@ -1,6 +1,7 @@
 """Azure as an opt-in speech engine: parsing, fallback to Whisper, and keeping the key secret.
 No network: azure_asr._send is always replaced."""
 
+import http.client
 import io
 import json
 import logging
@@ -103,7 +104,7 @@ def test_overload_is_retried(azure):
     assert azure.hear() == ["Hello", "world"]
 
 
-@pytest.mark.parametrize("reply", [_http(500), TimeoutError(), b"<html>", b"[]", {"phrases": [{"words": [{"text": "x"}]}]}])
+@pytest.mark.parametrize("reply", [_http(500), TimeoutError(), http.client.IncompleteRead(b"{"), b"<html>", b"[]", {"phrases": [{"words": [{"text": "x"}]}]}])
 def test_broken_answers_fall_back(azure, reply):
     azure.replies = [reply] * 3
     assert azure.hear() == ["local"]
