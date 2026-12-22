@@ -233,6 +233,24 @@ ranking is not significant. That is why the depth passes on 25 songs decide defa
 Per-language on the 25-song gate (small n, indicative): English timing 81.5 vs German 91.1 /
 Spanish 99.4 — English-language songs are the current weak spot.
 
+## Azure instead of Whisper (27 songs, m3, v0.1.18, 2026-12)
+
+Same songs, vocals and code; only the transcript differs (`asr_model=mai-transcribe-2.5`, opt-in).
+
+| | Whisper large-v3-turbo | Azure MAI-Transcribe-2.5 |
+|---|---|---|
+| sung words heard (vs hand-made charts) | 65.9 % | **84.9 %** |
+| timing / timing-rel | 88.0 / 78.5 | **89.3 / 79.7** |
+| word_recall / line_f1 | 93.8 / 79.5 | 94.1 / 79.2 |
+| pitch | 70.5 | 70.5 |
+
+* Chart rows: 26 songs (1 shifted reference excluded). Timing gain over all 27: +1.2, 95 % CI +0.5..+2.1;
+  the recall, line and pitch differences are within noise.
+* Azure ignores a language hint (`locales`). A garbled transcript is not always detectable from its
+  languages: the worst song was still 90 % labelled correctly, so the fallback only catches a clearly
+  wrong language. That song's chart did not get worse.
+* Not measured: songs without online lyrics, where the draft is the raw transcript.
+
 ## YouTube-subtitle experiments (PR-15/PR-16)
 
 YouTube auto/manual captions were tested as a timed-lyrics source on the songs where subs

@@ -519,6 +519,25 @@ async function versionsDialog(s, after) {
 // ------------------------------------------------------------------ settings
 const sdlg = document.getElementById("settings-dialog");
 const sform = document.getElementById("settings-form");
+const azureFields = document.getElementById("azure-fields");
+const azureRemove = document.getElementById("azure-key-remove");
+const asrEngine = () => sform.querySelector("[name=asr_engine]:checked")?.value || "whisper";
+function showAzure(keySet) {
+  azureFields.hidden = asrEngine() !== "azure";
+  if (keySet === undefined) return;
+  azureRemove.hidden = !keySet;
+  sform.elements.azure_key.value = "";  // the saved key never comes back from the server
+  sform.elements.azure_key.placeholder = keySet ? "saved – leave empty to keep it" : "your Azure Speech key";
+}
+for (const r of sform.querySelectorAll("[name=asr_engine]")) r.addEventListener("change", () => showAzure());
+azureRemove.addEventListener("click", async () => {
+  try {
+    await api("/api/settings", { method: "PUT", json: { asr_engine: "whisper", azure_key: "" } });
+    sform.querySelector("[name=asr_engine][value=whisper]").checked = true;
+    showAzure(false);
+    toast("Azure key removed – Whisper is used again");
+  } catch (e) { toast(e.message); }
+});
 document.getElementById("open-settings").addEventListener("click", async () => {
   const st = await api("/api/settings");
   for (const k of ["library", "ssh_host", "ssh_port", "remote_dir"]) sform.elements[k].value = st[k] || "";
@@ -529,13 +548,18 @@ document.getElementById("open-settings").addEventListener("click", async () => {
   sform.elements.youtube_cover.checked = !!st.youtube_cover;
   sform.elements.cookies.value = st.cookies || "";
   for (const r of sform.querySelectorAll("[name=processor]")) r.checked = r.value === st.processor;
+  sform.elements.azure_endpoint.value = st.azure_endpoint || "";
+  for (const r of sform.querySelectorAll("[name=asr_engine]")) r.checked = r.value === (st.asr_engine || "whisper");
+  showAzure(!!st.azure_key_set);
   document.getElementById("settings-test-result").textContent = "";
   sdlg.returnValue = "";
   sdlg.showModal();
 });
 function settingsBody() {
   const f = sform.elements;
-  return { library: f.library.value.trim(), processor: sform.querySelector("[name=processor]:checked")?.value || "ssh",
+  const key = f.azure_key.value.trim();
+  return { asr_engine: asrEngine(), azure_endpoint: f.azure_endpoint.value.trim(), ...(key ? { azure_key: key } : {}),
+    library: f.library.value.trim(), processor: sform.querySelector("[name=processor]:checked")?.value || "ssh",
     ssh_host: f.ssh_host.value.trim(), ssh_port: Number(f.ssh_port.value) || 0, remote_dir: f.remote_dir.value.trim() || "UltraAI",
     youtube_audio: f.youtube_audio.value, youtube_video: f.youtube_video.value, youtube_cover: f.youtube_cover.checked,
     cookies: f.cookies.value.trim(),

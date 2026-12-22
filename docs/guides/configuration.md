@@ -20,7 +20,9 @@ pitch_check       ULTRAAI_PITCH_CHECK       rmvpe       comma-separated extra pi
 pitch2            ULTRAAI_PITCH2                        legacy alias of pitch_check
 sep_check         ULTRAAI_SEP_CHECK                     comma-separated extra separation models used as double check
 sep2              ULTRAAI_SEP2                          legacy alias of sep_check
-asr_model         ULTRAAI_ASR_MODEL         large-v3-…  faster-whisper model for the transcript (large-v3-turbo|large-v3|medium|...)
+asr_model         ULTRAAI_ASR_MODEL         large-v3-…  local faster-whisper model for the transcript (large-v3-turbo|large-v3|medium|...), or mai-transcribe-2.5 = Azure (uploads the separated vocals)
+azure_key         ULTRAAI_AZURE_KEY                     your own Azure Speech key (a secret; only for mai-transcribe-2.5)
+azure_endpoint    ULTRAAI_AZURE_ENDPOINT                your Azure Speech endpoint, e.g. https://<region>.api.cognitive.microsoft.com
 asr_sep           ULTRAAI_ASR_SEP                       separation whose vocals the Whisper transcript is taken from (benchmarks)
 check_autofix     ULTRAAI_CHECK_AUTOFIX     0           auto-correct note pitch to the consensus of >=2 agreeing double-check models; only active when more than one check model is set; 0 disables
 melisma           ULTRAAI_MELISMA           1           split held syllables into ~ notes at pitch changes
@@ -72,5 +74,6 @@ background_units  ULTRAAI_BACKGROUND_UNITS  ultraai-b…  systemd user units pause
 
 Notes:
 - `ULTRAAI_COOKIES` is a path to a Netscape `cookies.txt`; the file itself is a secret and is never logged, uploaded or committed.
+- `ULTRAAI_AZURE_KEY` is a secret too: it is only sent to your Azure endpoint and never logged. No key ships with UltraAI.
 - `ULTRAAI_CACHE` is read once at import; set it before starting the process.
 - `ULTRAAI_MAX_JOBS` > 1 lets the worker process several different songs in parallel (per-audio-hash locks).

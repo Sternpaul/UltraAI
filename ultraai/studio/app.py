@@ -30,10 +30,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from ..azure_asr import check_endpoint
 from ..ultrastar.reader import read
 from ..ultrastar.validator import validate
 from ..ultrastar.writer import dumps
-from .config import Settings, atomic_write, load_token
+from .config import Settings, atomic_write, load_azure_key, load_token, save_azure_key
 from .doc import DocError, doc_to_song, song_to_doc
 from .logs import TRACE, LEVELS, ring
 from .processors import Cancelled
@@ -776,7 +777,7 @@ def create_app(settings: Settings, processor_factory=None, start_queue: bool = T
     def get_settings():
         from dataclasses import asdict
 
-        return asdict(settings)
+        return {**asdict(settings), "azure_key_set": bool(load_azure_key())}  # never the key itself
 
     @app.put("/api/settings")
     def put_settings(body: dict):
@@ -789,6 +790,23 @@ def create_app(settings: Settings, processor_factory=None, start_queue: bool = T
                 if not Path(path).is_file():  # codeql[py/path-injection] - user's own settings field
                     raise HTTPException(400, "cookies path must name an existing file")
             body["cookies"] = path
+        if body.get("asr_engine", "whisper") not in ("whisper", "azure"):
+            raise HTTPException(400, "asr_engine must be whisper or azure")
+        key = body.pop("azure_key", None)  # write-only: kept in its own file, not in studio.json
+        if key is not None and not isinstance(key, str):
+            raise HTTPException(400, "azure_key: expected a string")
+        key = key.strip() if key is not None else None
+        if key and not (key.isascii() and key.isprintable() and " " not in key):
+            raise HTTPException(400, "the Azure key contains invalid characters")
+        if body.get("azure_endpoint"):
+            try:
+                body["azure_endpoint"] = check_endpoint(str(body["azure_endpoint"]))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+        if body.get("asr_engine") == "azure":
+            has_key = bool(key) if key is not None else bool(load_azure_key())
+            if not has_key or not body.get("azure_endpoint", settings.azure_endpoint):
+                raise HTTPException(400, "Azure needs your own key and endpoint")
         for k, v in body.items():
             if k not in Settings.__dataclass_fields__ or k == "extra":
                 continue
@@ -813,6 +831,8 @@ def create_app(settings: Settings, processor_factory=None, start_queue: bool = T
                     raise HTTPException(400, f"{k}: expected a string, got {v!r}")
             setattr(settings, k, v)
         settings.save()
+        if key is not None:
+            save_azure_key(key)
         if "log_level" in body:
             from .logs import set_level
 
@@ -868,13 +888,14 @@ def make_processor(settings: Settings, lib: Library):
     from .processors import LocalProcessor, SshProcessor, SshTransport
 
     sep = settings.extra.get("separation") or settings.separation
+    azure = (settings.azure_endpoint, load_azure_key()) if settings.asr_engine == "azure" else None
     if settings.processor == "local":
-        return LocalProcessor(lib, separation=sep, cookies=getattr(settings, "cookies", ""))
+        return LocalProcessor(lib, separation=sep, cookies=getattr(settings, "cookies", ""), azure=azure)
     if not settings.ssh_host:
         raise RuntimeError("no server configured (Settings: SSH host)")
     return SshProcessor(lib, SshTransport(settings.ssh_host, settings.ssh_port or None),
                         settings.remote_dir, settings.remote_ultraai, separation=sep,
-                        cookies=getattr(settings, "cookies", ""))
+                        cookies=getattr(settings, "cookies", ""), azure=azure)
 
 
 def _port_in_use(port: int) -> bool:

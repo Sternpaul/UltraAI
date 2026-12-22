@@ -67,3 +67,16 @@ for usdb.animux.de.
 The app binds to `127.0.0.1` only and requires a per-install token (stored in the config dir,
 mode 0600) for every non-GET request. If you set a YouTube `cookies.txt`, only its path is
 ever used — the file is never read into logs, never uploaded, and never committed.
+
+## Speech recognition: Whisper or Azure
+
+Whisper runs locally and is the standard. **Settings → Speech recognition → Azure** uses Microsoft's
+MAI-Transcribe-2.5 instead, with *your own* Azure Speech key and endpoint; UltraAI ships no key.
+
+- It uploads each song's separated vocals to Microsoft, and Microsoft may bill your account.
+- The key is stored in `azure.key` in the Studio's config folder (mode 0600), never in `studio.json`,
+  and the API never returns it. For SSH processing it is copied into the job folder on your server,
+  and the worker deletes it when the job starts. The server needs this UltraAI version too.
+- If Azure fails, refuses the key, hears nothing or hears another language, Whisper takes over. The
+  song's lyrics details say which one was used; the song log says why.
+- Measurements: see BENCHMARK.md, "Azure instead of Whisper".

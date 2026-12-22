@@ -38,7 +38,9 @@ OPTS: list[Opt] = [
     Opt("pitch2", "ULTRAAI_PITCH2", "", "legacy alias of pitch_check"),
     Opt("sep_check", "ULTRAAI_SEP_CHECK", "", "comma-separated extra separation models used as double check"),
     Opt("sep2", "ULTRAAI_SEP2", "", "legacy alias of sep_check"),
-    Opt("asr_model", "ULTRAAI_ASR_MODEL", "large-v3-turbo", "faster-whisper model for the transcript (large-v3-turbo|large-v3|medium|...)"),
+    Opt("asr_model", "ULTRAAI_ASR_MODEL", "large-v3-turbo", "speech model for the transcript: a local faster-whisper model (large-v3-turbo|large-v3|medium|...) or mai-transcribe-2.5 = Azure, which uploads the separated vocals and needs azure_key + azure_endpoint"),
+    Opt("azure_key", "ULTRAAI_AZURE_KEY", "", "your own Azure Speech key (only for asr_model=mai-transcribe-2.5); a secret: never logged, never committed"),
+    Opt("azure_endpoint", "ULTRAAI_AZURE_ENDPOINT", "", "your Azure Speech endpoint, e.g. https://<region>.api.cognitive.microsoft.com"),
     Opt("asr_sep", "ULTRAAI_ASR_SEP", "", "separation whose vocals the Whisper transcript is taken from (benchmarks)"),
 
     Opt("check_autofix", "ULTRAAI_CHECK_AUTOFIX", "0", "auto-correct note pitch to the consensus of >=2 agreeing double-check models; only active when more than one check model is set; 0 disables"),

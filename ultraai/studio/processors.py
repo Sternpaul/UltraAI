@@ -24,6 +24,7 @@ from pathlib import Path
 
 import logging
 
+from .. import config
 from .config import atomic_write
 from .logs import TRACE
 from .store import AUDIO_EXT, Library
@@ -193,9 +194,11 @@ class Processor:
 
     live_log_interval = 2.0  # seconds between live worker-log appends while a job runs
 
-    def __init__(self, lib: Library, log=None, separation: str | None = None, cookies: str = ""):
+    def __init__(self, lib: Library, log=None, separation: str | None = None, cookies: str = "",
+                 azure: tuple[str, str] | None = None):
         self.lib, self.separation = lib, separation
         self.cookies = (cookies or "").strip()  # Studio-set cookies.txt path (a secret; never logged)
+        self.azure = azure  # (endpoint, key) when the user chose Azure; the key never goes into job.json
         self._cancelled: set[str] = set()
 
     def cancel(self, sid: str) -> None:
@@ -214,6 +217,8 @@ class Processor:
                 "title": st.title, "language": st.language}
         if self.cookies:  # applied by the worker via ULTRAAI_COOKIES (see worker.apply_options)
             spec["cookies"] = self.cookies
+        if self.azure:
+            spec["asr"], spec["azure_endpoint"] = "azure", self.azure[0]
         if self.separation:
             spec["separation"] = self.separation
         if st.options:
@@ -258,7 +263,6 @@ class Processor:
             self.lib.save_version(sid, txt.read_text(encoding="utf-8"), "before-reprocess")
         atomic_write(txt, text.encode("utf-8"))
         self.lib.save_version(sid, text, "auto")
-        from .. import config
         for ext, key in ((".lrc", "export_lrc"), (".ass", "export_ass")):
             src = out / f"song{ext}"
             if config.get_bool(key) and src.exists():
@@ -292,8 +296,11 @@ class LocalProcessor(Processor):
         shutil.copy2(self.lib.folder(sid) / self.lib.state(sid).audio, job / spec["audio"])
         (job / "job.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
         errf = open(job / "stderr.txt", "w", encoding="utf-8")  # noqa: SIM115 - a file, never a full pipe
+        env = dict(os.environ)
+        if self.azure:
+            env[config.env_of("azure_key")] = self.azure[1]
         proc = subprocess.Popen([sys.executable, "-m", "ultraai.cli", "process", str(job)],
-                                stdout=subprocess.DEVNULL, stderr=errf, text=True, creationflags=_NO_WINDOW)
+                                stdout=subprocess.DEVNULL, stderr=errf, text=True, creationflags=_NO_WINDOW, env=env)
         _PROCS[sid] = proc
         tailer = LiveLogTailer(self.lib, sid, local_log_source(job), interval=self.live_log_interval).start()
         try:
@@ -402,8 +409,8 @@ class SshProcessor(Processor):
 
     def __init__(self, lib: Library, transport: SshTransport, remote_dir: str = "UltraAI",
                  ultraai: str = ".venv/bin/ultraai", log=print, separation: str | None = None,
-                 cookies: str = ""):
-        super().__init__(lib, log, separation, cookies)
+                 cookies: str = "", azure: tuple[str, str] | None = None):
+        super().__init__(lib, log, separation, cookies, azure)
         self.t, self.dir, self.ultraai = transport, remote_dir, ultraai
 
     def check(self) -> str:
@@ -448,6 +455,11 @@ class SshProcessor(Processor):
                 jf.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
                 self.t.put(self.lib.folder(sid) / st.audio, f"{jd}/{spec['audio']}")
                 self.t.put(jf, f"{jd}/job.json")
+                if self.azure:  # the worker deletes it as soon as the job starts
+                    self.t.run(f"chmod 700 {shlex.quote(jd)}")
+                    kf = Path(tmp) / "azure.key"
+                    kf.write_text(self.azure[1], encoding="utf-8")
+                    self.t.put(kf, f"{jd}/azure.key")
             self.t.run(self.start_template.format(dir=shlex.quote(self.dir), id=job_id,
                                                   ultraai=shlex.quote(self.ultraai)))
             self.lib.update(sid, job={"remote_id": job_id, "started": time.time()})
