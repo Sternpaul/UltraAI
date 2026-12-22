@@ -147,11 +147,11 @@ Or run the worker as a container — the image (linux/amd64 + linux/arm64, ffmpe
 is published per release tag:
 
 ```bash
-docker pull ghcr.io/sternpaul/ultraai-worker:v0.1.17   # image tag = release tag
+docker pull ghcr.io/sternpaul/ultraai-worker:v0.1.19   # image tag = release tag
 docker run --rm \
   -v "$HOME/.cache/ultraai:/cache" \
   -v "$PWD:/work" -w /work \
-  ghcr.io/sternpaul/ultraai-worker:v0.1.17 process JOBDIR
+  ghcr.io/sternpaul/ultraai-worker:v0.1.19 process JOBDIR
 ```
 
 The image sets `ULTRAAI_CACHE=/cache` and declares `/cache` a volume, so mount the host
