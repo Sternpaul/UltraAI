@@ -7,7 +7,7 @@ audio file
  │    shown with a warning badge); numerals spelled out (22 → twenty-two)
  ├─ separate() → vocals.<sep>.wav / instrumental.<sep>.wav      (cached per audio file)
  ├─ analyse(): mono 16k → MMS_FA CTC emissions + pitch track      (cached)
- ├─ transcribe(): Whisper → words with times                      (cached, per model+lang)
+ ├─ transcribe(): Whisper (or Azure, opt-in) → words with times                      (cached, per model+lang)
  ├─ structure.match(): sung order, repeats/skips (DP over ASR words × lyric lines)
  ├─ align(): MMS_FA Viterbi, free + anchored to LRC times, Whisper time prior (ULTRAAI_ASR_PRIOR)
  ├─ syllables → notes (melisma split, golden/freestyle), drop unsung vocables, split lines,

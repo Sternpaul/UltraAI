@@ -126,6 +126,7 @@ The library is a normal USDX song folder (`Artist - Title/Artist - Title.txt`, `
 | Music video | Up to 1080p | H.264 where possible; set as `#VIDEO` |
 | Cover | on | Video thumbnail as `#COVER` |
 | Vocal separation | Standard | ~5 min/song; "cleaner vocals" takes 20–30 min |
+| Speech recognition | Whisper (local) | Optional: Azure with your own key; uploads the vocals ([details](docs/guides/studio.md#speech-recognition-whisper-or-azure)) |
 | Log detail | Normal | *Everything* logs every request, SSH command and download message |
 | YouTube cookies | off | Path to a `cookies.txt` (browser export) — lifts YouTube 429 rate limits on downloads/captions. The file is a secret: only its path is used, never logged or uploaded |
 

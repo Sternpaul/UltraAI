@@ -38,6 +38,19 @@
         </select></label>
     </fieldset>
     <fieldset>
+      <legend>Speech recognition</legend>
+      <label class="row"><input type="radio" name="asr_engine" value="whisper"> Whisper – runs locally, free (standard)</label>
+      <label class="row"><input type="radio" name="asr_engine" value="azure"> Azure – online, with your own Azure account</label>
+      <div id="azure-fields" hidden>
+        <label>Azure endpoint <input name="azure_endpoint" type="url" autocomplete="off" spellcheck="false"
+          placeholder="https://<region>.api.cognitive.microsoft.com"></label>
+        <label>Azure key <input name="azure_key" type="password" autocomplete="off" spellcheck="false"></label>
+        <button type="button" id="azure-key-remove" class="ghost small" hidden>Remove the saved key</button>
+        <p class="muted">Azure hears sung words better. It uploads each song's separated vocals to Microsoft, and
+          Microsoft may bill your account. If Azure fails, Whisper takes over.</p>
+      </div>
+    </fieldset>
+    <fieldset>
       <legend>YouTube downloads</legend>
       <label>Audio
         <select name="youtube_audio">

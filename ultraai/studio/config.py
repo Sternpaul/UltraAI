@@ -88,6 +88,26 @@ def load_token() -> str:
     return tok
 
 
+def azure_key_path() -> Path:
+    return config_dir() / "azure.key"
+
+
+def load_azure_key() -> str:
+    """The user's own Azure Speech key ('' = none).  Kept out of studio.json, which the API returns."""
+    try:
+        return azure_key_path().read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def save_azure_key(key: str) -> None:
+    """Store the key (mode 0600); '' removes it."""
+    if key:
+        atomic_write(azure_key_path(), key.encode("utf-8"), mode=0o600)
+    else:
+        azure_key_path().unlink(missing_ok=True)
+
+
 @dataclass
 class Settings:
     library: str = str(Path.home() / "UltraAI Songs")
@@ -101,6 +121,8 @@ class Settings:
     youtube_cover: bool = True          # thumbnail as #COVER
     cookies: str = ""                   # path to a Netscape cookies.txt for yt-dlp (--cookies); the file is a secret, never logged
     separation: str = "htdemucs"        # "htdemucs": ~5 min, measured; "melband": slower, cleaner vocals
+    asr_engine: str = "whisper"         # "whisper": local | "azure": uploads the vocals, needs the user's own key
+    azure_endpoint: str = ""            # the key itself is not a setting: see load_azure_key()
     log_level: str = "info"             # trace | debug | info | warning | error
     defaults: dict = field(default_factory=dict)  # processing options pre-selected for new songs
     extra: dict = field(default_factory=dict)

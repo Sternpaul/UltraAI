@@ -34,7 +34,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import config
+from . import azure_asr, config
+from . import transcribe as transcribe_module
 from .audio import CACHE_DIR, DEFAULT_SEPARATION, file_hash
 
 STATES = ("queued", "running", "done", "needs_lyrics", "error")
@@ -141,6 +142,7 @@ def subprocess_env() -> dict:
     (ULTRAAI_MAX_JOBS > 1) each one gets cores/max_jobs OpenMP threads.  os.environ itself is
     never modified; max_jobs=1 adds nothing (exactly as before)."""
     env = dict(os.environ)
+    env.pop(config.env_of("azure_key"), None)  # no child process needs the secret
     mj = max_jobs()
     if mj > 1 and "OMP_NUM_THREADS" not in env:
         env["OMP_NUM_THREADS"] = str(max(1, (os.cpu_count() or 1) // mj))
@@ -221,7 +223,7 @@ STAGES = [("separate", "Separating vocals"), ("analyse", "Analysing the vocals (
           ("align", "Aligning lyrics and notes")]
 # seconds of work per second of audio on a small CPU server (learned per machine, see Progress)
 PRIOR_RATE = {"separate:htdemucs": 1.6, "separate:htdemucs_ft": 5.0, "separate:melband": 6.0,
-              "analyse": 0.5, "lyrics": 0.01, "listen": 0.35, "align": 0.12,
+              "analyse": 0.5, "lyrics": 0.01, "listen": 0.35, "listen:azure": 0.05, "align": 0.12,
               "lead:kara2": 1.2, "lead:melkara": 6.0,
               "pitch:swift": 0.02, "pitch:pesto": 0.25, "pitch:crepe-tiny": 0.35, "pitch:crepe-full": 5.0}
 
@@ -245,7 +247,32 @@ def apply_options(spec: dict) -> dict:
     cookies = (spec.get("options") or {}).get("cookies") or spec.get("cookies")
     if cookies:  # a path, never contents: forwarded into this job's env when the job sets it
         os.environ[config.env_of("cookies")] = str(cookies)
+    if spec.get("asr") == "azure":  # chosen in the Studio; the key comes separately (load_secret)
+        os.environ[config.env_of("asr_model")] = azure_asr.DEFAULT_MODEL
+        os.environ[config.env_of("azure_endpoint")] = str(spec.get("azure_endpoint") or "")
     return opts
+
+
+SECRET_FILE = "azure.key"  # next to job.json, uploaded by the SSH processor; gone once the job starts
+
+
+def load_secret(job: Path) -> None:
+    """Move the user's Azure key from the job folder into this process's environment."""
+    f = job / SECRET_FILE
+    try:
+        key = f.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    f.unlink()
+    if key:
+        os.environ[config.env_of("azure_key")] = key
+
+
+def _rate_key(stage: str) -> str:
+    """Learned speeds are kept apart for the two speech engines."""
+    return "listen:azure" if stage == "listen" and azure_asr.is_azure(config.get("asr_model")) else stage
+
+
 RATES_FILE = CACHE_DIR / "stage_rates.json"
 
 
@@ -308,6 +335,7 @@ class Progress:
             return r + sum(models.rate("pitch", m) for m in _env_list("pitch_check"))
         if key == "separate":
             return known(f"separate:{self.sep}", "separation", self.sep)
+        key = _rate_key(key)
         r = float(self.rates.get(key, PRIOR_RATE.get(key, 0.5)))
         if key == "analyse":
             if config.get("lead"):
@@ -335,14 +363,16 @@ class Progress:
             return
         took = time.time() - self.t_cur
         self.cur.update(state="done", seconds=round(took, 1))
-        if self.cur["key"] != "checks" and took > max(2.0, 0.25 * self.cur["expected"]):  # real work: learn speed
-            k = f"{self.cur['key']}:{self.sep}" if self.cur["key"] == "separate" else self.cur["key"]
+        # Azure chosen but Whisper stepped in: that time says nothing about Azure's speed
+        fell_back = _rate_key(self.cur["key"]) == "listen:azure" and not azure_asr.is_azure(transcribe_module.last_model)
+        if self.cur["key"] != "checks" and not fell_back and took > max(2.0, 0.25 * self.cur["expected"]):  # real work: learn speed
+            k = f"{self.cur['key']}:{self.sep}" if self.cur["key"] == "separate" else _rate_key(self.cur["key"])
             self.rates[k] = round(0.7 * self._rate(self.cur["key"]) + 0.3 * took / self.duration, 4)
             try:
                 _save_rates(self.rates)
             except OSError:
                 pass
-        else:
+        elif not fell_back:
             self.cur["note"] = "cached"
         self.cur = None
 
@@ -518,6 +548,7 @@ def _background_guard():
 def process(job: Path) -> dict:
     job = Path(job)
     spec = json.loads((job / "job.json").read_text(encoding="utf-8"))
+    load_secret(job)
     out = job / "out"
     out.mkdir(exist_ok=True)
     handler = _job_logging(out)
@@ -595,6 +626,7 @@ def _process(job: Path, spec: dict, out: Path) -> dict:
     pr.start("listen")
     vocals16 = a.vocals.with_name(a.vocals.stem + ".mono16000.wav")
     asr = transcribe(vocals16, code, wave=a.wave)
+    heard_by = transcribe_module.last_model
     _editor_media(a, asr, out)
     if not cands:
         draft = "\n".join(s.text for s in asr if s.text)
@@ -627,6 +659,10 @@ def _process(job: Path, spec: dict, out: Path) -> dict:
                                       "song_warning")}
     side.update(lyrics_source=source, language=lang_name, separation=sep)
     side["lyrics"] = lyrics_summary(cands, info, source)
+    side["asr_model"] = heard_by
+    if azure_asr.is_azure(config.get("asr_model")):  # the user chose Azure: say who really listened
+        side["lyrics"]["structure_text"] += (" (heard by Azure)" if azure_asr.is_azure(heard_by) else
+                                             " (Azure failed, heard by local Whisper - see the log)")
     from .batch import yt_sidecar_fields
     # same ids as the lyrics lookup: the ytid may live only in the job spec, and
     # yt_subs_search must not retry (nor resolve) it a second time here
